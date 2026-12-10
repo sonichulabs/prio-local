@@ -68,16 +68,23 @@ Run this locally to extract your `client_id` and `encryption_secret`:
 python3 -c 'import base64, sys; k = sys.argv[1].split(":", 1)[1]; print(base64.urlsafe_b64decode(k + "=" * (-len(k) % 4)).decode())' "prio1:YOUR_KEY_HERE"
 ```
 
+This prints a small JSON object with three short keys:
+* `"u"` — your sync server URL
+* `"c"` — your **`PRIO_CLIENT_ID`**
+* `"s"` — your **`PRIO_ENCRYPTION_SECRET`**
+
 ### Step 2: Enable the `api` profile
 
 Add these variables to your `.env` file (or Portainer **Environment variables**):
 
 ```env
 LAN_IP=192.168.1.50
-PRIO_CLIENT_ID=<client_id_from_decoded_key>
-PRIO_ENCRYPTION_SECRET=<encryption_secret_from_decoded_key>
-PRIO_API_TOKEN=<generate-a-long-random-token>
+PRIO_CLIENT_ID=<value_of_c_from_step_1>
+PRIO_ENCRYPTION_SECRET=<value_of_s_from_step_1>
+PRIO_API_TOKEN=<any-random-password-you-create>
 ```
+
+> **Note:** `PRIO_API_TOKEN` is a separate secret password you invent to protect the REST API (do **not** paste your `prio1:` key here). You can generate one with `openssl rand -hex 24`.
 
 * **Docker Compose:**
   ```bash
@@ -92,7 +99,7 @@ Authenticate every request with the header `Authorization: Bearer <PRIO_API_TOKE
 | Method | Endpoint | Description | Body |
 | :--- | :--- | :--- | :--- |
 | `GET` | `http://<LAN_IP>:8087/tasks` | Syncs and returns all pending tasks as JSON | — |
-| `POST` | `http://<LAN_IP>:8087/tasks` | Adds a task and syncs | `{"description": "Buy milk", "project": "home", "tags": ["errands"]}` |
+| `POST` | `http://<LAN_IP>:8087/tasks` | Adds a task and syncs | `{"description": "Buy milk", "project": "home", "tags": ["errands"], "due": "2026-12-31"}` |
 | `POST` | `http://<LAN_IP>:8087/tasks/<uuid>/done` | Marks a task complete and syncs | — |
 
 **Example (`curl`):**

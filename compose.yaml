@@ -154,6 +154,8 @@ configs:
                   cmd = ["add", desc]
                   if data.get("project"):
                       cmd.append(f"project:{data['project']}")
+                  if data.get("due"):
+                      cmd.append(f"due:{data['due']}")
                   for tag in data.get("tags", []):
                       cmd.append(f"+{tag}")
                   with LOCK:
