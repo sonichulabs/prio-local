@@ -1,13 +1,18 @@
 name: Build Android APK (arm64-v8a)
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - "apps/mobile/**"
+      - ".github/workflows/build-android-apk.yml"
   workflow_dispatch:
 
 env:
   CARGO_TERM_COLOR: always
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build-android-apk:
@@ -15,7 +20,7 @@ jobs:
     steps:
       - name: Free disk space
         run: |
-          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/local/share/boost /usr/local/share/powershell /usr/share/swift /opt/hostedtoolcache/CodeQL
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/local/share/boost /usr/local/share/powershell /usr/local/share/swift /opt/hostedtoolcache/CodeQL
           df -h /
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -37,9 +42,15 @@ jobs:
       - name: Build arm64-v8a release APK
         run: flutter build apk --release --target-platform android-arm64 --split-per-abi
         working-directory: apps/mobile
-      - name: Upload APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: prio-android-arm64-v8a-apk
-          path: apps/mobile/build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
-          if-no-files-found: error
+      - name: Publish APK to rolling GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp apps/mobile/build/app/outputs/flutter-apk/app-arm64-v8a-release.apk prio-arm64-v8a.apk
+          if gh release view latest > /dev/null 2>&1; then
+            gh release upload latest prio-arm64-v8a.apk --clobber
+          else
+            gh release create latest prio-arm64-v8a.apk \
+              --title "Latest Android APK (LAN/HTTP)" \
+              --notes "Automated arm64-v8a build with cleartext LAN HTTP sync and editable server URL."
+          fi
