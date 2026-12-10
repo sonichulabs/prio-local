@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/material.dart';
 
@@ -12,6 +13,30 @@ import '../theme.dart';
 /// Where the join is. The key is only ever held in [_JoinFlowState._key].
 enum _Step { enterKey, confirmServer }
 
+/// Rewrites the server URL inside a `prio1:` key's Base64-encoded JSON payload.
+String _rewriteKeyUrl(String key, String oldUrl, String newUrl) {
+  final body = key.substring('prio1:'.length);
+  final decoded = utf8.decode(base64Url.decode(base64Url.normalize(body)));
+  final map = Map<String, dynamic>.from(jsonDecode(decoded) as Map);
+  var replaced = false;
+  for (final entry in map.entries) {
+    if (entry.value == oldUrl) {
+      map[entry.key] = newUrl;
+      replaced = true;
+      break;
+    }
+  }
+  if (!replaced) {
+    if (map.containsKey('u')) {
+      map['u'] = newUrl;
+    } else if (map.containsKey('url')) {
+      map['url'] = newUrl;
+    }
+  }
+  final encoded = base64Url.encode(utf8.encode(jsonEncode(map))).replaceAll('=', '');
+  return 'prio1:$encoded';
+}
+
 /// Join with an existing key: scan or paste it, see which server it uses,
 /// check, ask what to do with this device's tasks when both sides have some,
 /// join, and only then store the key.
@@ -24,6 +49,7 @@ class JoinFlow extends StatefulWidget {
 
 class _JoinFlowState extends State<JoinFlow> {
   final _text = TextEditingController();
+  final _urlText = TextEditingController();
   _Step _step = _Step.enterKey;
   CheckedKey? _key;
   String? _error;
@@ -50,6 +76,7 @@ class _JoinFlowState extends State<JoinFlow> {
   @override
   void dispose() {
     _text.dispose();
+    _urlText.dispose();
     super.dispose();
   }
 
@@ -58,6 +85,7 @@ class _JoinFlowState extends State<JoinFlow> {
     final scope = PrioScope.of(context);
     try {
       final checked = checkPastedKey(scope.engine, raw);
+      _urlText.text = checked.url;
       setState(() {
         _key = checked;
         _step = _Step.confirmServer;
@@ -97,8 +125,27 @@ class _JoinFlowState extends State<JoinFlow> {
 
   /// Step 3 onwards: check, maybe ask, join, store.
   Future<void> _check() async {
-    final key = _key!.key;
     final scope = PrioScope.of(context);
+    final editedUrl = _urlText.text.trim();
+    if (editedUrl != _key!.url) {
+      try {
+        final rewritten = _rewriteKeyUrl(_key!.key, _key!.url, editedUrl);
+        _key = checkPastedKey(scope.engine, rewritten);
+      } on NotAKey catch (e) {
+        setState(() {
+          _error = e.message;
+          _retry = null;
+        });
+        return;
+      } on Object {
+        setState(() {
+          _error = "That isn't a valid server URL.";
+          _retry = null;
+        });
+        return;
+      }
+    }
+    final key = _key!.key;
     setState(() {
       _busy = 'Checking your key…';
       _error = null;
@@ -261,11 +308,20 @@ class _JoinFlowState extends State<JoinFlow> {
 
   List<Widget> _confirm(bool busy) => [
     const Text('This key syncs with'),
-    const SizedBox(height: 8),
-    SelectableText(
-      _key!.url,
+    const SizedBox(height: 12),
+    TextField(
       key: const ValueKey('join-server-url'),
-      style: Theme.of(context).textTheme.titleMedium,
+      controller: _urlText,
+      enabled: !busy,
+      autocorrect: false,
+      enableSuggestions: false,
+      keyboardType: TextInputType.url,
+      style: const TextStyle(fontFamily: 'monospace', fontSize: 13),
+      decoration: const InputDecoration(
+        labelText: 'Sync server URL',
+        helperText: 'Edit if your LAN server uses a different port or http://',
+        border: OutlineInputBorder(),
+      ),
     ),
     const SizedBox(height: 24),
     Row(
