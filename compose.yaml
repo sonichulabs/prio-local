@@ -1,0 +1,179 @@
+# Prio Local — Turnkey LAN Self-Hosting Stack
+# Requires Docker Compose v2.23.1+ (for inline configs)
+#
+# Quick start:
+#   LAN_IP=192.168.1.50 docker compose up -d
+#
+# Optional n8n / REST API bridge:
+#   Add PRIO_CLIENT_ID, PRIO_ENCRYPTION_SECRET, and PRIO_API_TOKEN to .env
+#   (or Portainer Environment variables) and run:
+#   docker compose --profile api up -d
+
+services:
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports:
+      - "8086:80"    # Plain HTTP for Android mobile sync (LAN)
+      - "8443:443"   # Self-signed HTTPS for prio-web (satisfies navigator.locks)
+    configs:
+      - source: caddyfile
+        target: /etc/caddy/Caddyfile
+    volumes:
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - web
+      - sync
+
+  web:
+    image: ghcr.io/rooday/prio-web:latest
+    # Uncomment on ARM64 hosts (Raspberry Pi, Orange Pi, etc.) if upstream lacks an arm64 manifest:
+    # platform: linux/amd64
+    restart: unless-stopped
+
+  sync:
+    image: ghcr.io/gothenburgbitfactory/taskchampion-sync-server:latest
+    restart: unless-stopped
+    environment:
+      - DATA_DIR=/data
+      - LISTEN=0.0.0.0:8080
+      # Set to "false" after you have paired all of your devices
+      - CREATE_CLIENTS=true
+    volumes:
+      - sync_data:/data
+
+  # Optional REST-to-Taskwarrior bridge for n8n or custom scripts
+  # Enable with: docker compose --profile api up -d (or COMPOSE_PROFILES=api in Portainer)
+  api:
+    image: alpine:3.21
+    profiles: ["api"]
+    restart: unless-stopped
+    ports:
+      - "8087:8081"
+    environment:
+      - SYNC_URL=http://sync:8080
+      - CLIENT_ID=${PRIO_CLIENT_ID:-}
+      - ENCRYPTION_SECRET=${PRIO_ENCRYPTION_SECRET:-}
+      - API_TOKEN=${PRIO_API_TOKEN:-change-me-to-a-long-random-token}
+    configs:
+      - source: api_bridge
+        target: /app/bridge.py
+    volumes:
+      - api_taskdata:/root/.task
+    command: >
+      sh -c "apk add --no-cache python3 task && python3 /app/bridge.py"
+    depends_on:
+      - sync
+
+configs:
+  caddyfile:
+    content: |
+      {
+          default_sni ${LAN_IP:-127.0.0.1}
+          auto_https disable_redirects
+      }
+
+      :80 {
+          log
+          handle_path /sync* {
+              reverse_proxy sync:8080
+          }
+          handle {
+              reverse_proxy web:8080
+          }
+      }
+
+      https://${LAN_IP:-127.0.0.1} {
+          tls internal
+          handle_path /sync* {
+              reverse_proxy sync:8080
+          }
+          handle {
+              reverse_proxy web:8080
+          }
+      }
+
+  api_bridge:
+    content: |
+      import json, os, subprocess, threading
+      from http.server import BaseHTTPRequestHandler, HTTPServer
+
+      TOKEN = os.environ["API_TOKEN"]
+      LOCK = threading.Lock()
+
+      taskrc = (
+          "confirmation=off\n"
+          f"sync.server.url={os.environ['SYNC_URL']}\n"
+          f"sync.server.client_id={os.environ['CLIENT_ID']}\n"
+          f"sync.encryption_secret={os.environ['ENCRYPTION_SECRET']}\n"
+      )
+      with open("/root/.taskrc", "w") as f:
+          f.write(taskrc)
+
+      def run_task(args):
+          return subprocess.run(
+              ["task", *args], capture_output=True, text=True, check=False
+          )
+
+      class Handler(BaseHTTPRequestHandler):
+          def _auth(self):
+              if self.headers.get("Authorization") != f"Bearer {TOKEN}":
+                  self._send(401, {"error": "unauthorized"})
+                  return False
+              return True
+
+          def _send(self, code, payload):
+              body = payload if isinstance(payload, bytes) else json.dumps(payload).encode()
+              self.send_response(code)
+              self.send_header("Content-Type", "application/json")
+              self.end_headers()
+              self.wfile.write(body)
+
+          def do_GET(self):
+              if not self._auth():
+                  return
+              if self.path == "/tasks":
+                  with LOCK:
+                      run_task(["sync"])
+                      res = run_task(["status:pending", "export"])
+                  self._send(200, res.stdout.encode() or b"[]")
+              else:
+                  self._send(404, {"error": "not found"})
+
+          def do_POST(self):
+              if not self._auth():
+                  return
+              length = int(self.headers.get("Content-Length", 0))
+              data = json.loads(self.rfile.read(length) or b"{}")
+
+              if self.path == "/tasks":
+                  desc = data.get("description", "").strip()
+                  if not desc:
+                      return self._send(400, {"error": "description required"})
+                  cmd = ["add", desc]
+                  if data.get("project"):
+                      cmd.append(f"project:{data['project']}")
+                  for tag in data.get("tags", []):
+                      cmd.append(f"+{tag}")
+                  with LOCK:
+                      res = run_task(cmd)
+                      run_task(["sync"])
+                  self._send(201, {"ok": res.returncode == 0, "output": res.stdout.strip()})
+              elif self.path.startswith("/tasks/") and self.path.endswith("/done"):
+                  uuid = self.path.split("/")[2]
+                  with LOCK:
+                      res = run_task([uuid, "done"])
+                      run_task(["sync"])
+                  self._send(200, {"ok": res.returncode == 0, "output": res.stdout.strip()})
+              else:
+                  self._send(404, {"error": "not found"})
+
+      if __name__ == "__main__":
+          HTTPServer(("0.0.0.0", 8081), Handler).serve_forever()
+
+volumes:
+  caddy_data:
+  caddy_config:
+  sync_data:
+  api_taskdata:

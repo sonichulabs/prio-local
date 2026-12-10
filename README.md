@@ -1,98 +1,115 @@
-<div align="center">
+# Prio Local
 
-<img src="apps/web/public/icon-512.png" alt="" width="96" height="96">
+A surgical, LAN-first fork of [rooday/prio](https://github.com/rooday/prio) designed to make self-hosting Prio + TaskChampion work out of the box on a private network—no public domain, external reverse proxy, or Let's Encrypt setup required.
 
-# Prio
+## What's Different from Upstream
 
-**Your tasks. Your server.**
+* **Single-file `compose.yaml`:** Embeds Caddy directly inside `compose.yaml` (no external `Caddyfile`). Serves `prio-web` over self-signed HTTPS on port `8443` (required by browser `navigator.locks`) and TaskChampion sync over plain HTTP on port `8086` for LAN mobile clients.
+* **LAN-friendly Android APK:** Allows cleartext HTTP on LAN and makes the **Sync server URL** editable right on the Join confirmation screen—no manual Base64 key editing required.
+* **Rolling APK Releases:** GitHub Actions automatically publishes the latest `arm64-v8a` APK to a permanent release link.
+* **Optional REST API Bridge:** Includes an opt-in Taskwarrior 3 + Python sidecar (`--profile api`) inside the same `compose.yaml` for [n8n](https://n8n.io/) and custom automations.
 
-A simple, fast to-do app with end-to-end encrypted sync.<br>
-Android, web and command line. Self-hosted in minutes. Open source.
+---
 
-[![CI](https://github.com/ROODAY/prio/actions/workflows/ci.yml/badge.svg)](https://github.com/ROODAY/prio/actions/workflows/ci.yml)
-[![Latest release](https://img.shields.io/github/v/release/ROODAY/prio?label=release)](https://github.com/ROODAY/prio/releases/latest)
-[![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue)](LICENSE)
+## 1. Deploy the Server
 
-[Website](https://prio.rooday.com) · [Self-host](docs/self-hosting.md) · [Download](https://github.com/ROODAY/prio/releases/latest) · [Contributing](CONTRIBUTING.md)
+Requires **Docker Compose v2.23.1+** (for inline `configs:`).
 
-<br>
+### Option A: Docker Compose (CLI)
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/web-board_dark.png">
-  <img src="docs/images/web-board_light.png" alt="Prio's web app: three lists side by side, with dates, times, repeats, deadlines, subtasks and stars" height="300">
-</picture>
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/phone-home_dark.png">
-  <img src="docs/images/phone-home_light.png" alt="Prio on Android: the My Tasks list with today's tasks, a repeating task and a trip with subtasks" height="300">
-</picture>
+1. Download [`compose.yaml`](./compose.yaml).
+2. *(ARM64 hosts like Raspberry Pi / Orange Pi)* Uncomment `platform: linux/amd64` under `web:` if upstream does not publish an `arm64` image.
+3. Start the stack with your host's LAN IP:
+   ```bash
+   LAN_IP=192.168.1.50 docker compose up -d
+   ```
 
-</div>
+### Option B: Portainer
 
-## Why Prio
+1. Create a new **Stack** and paste the contents of [`compose.yaml`](./compose.yaml) into the **Web editor**.
+2. *(ARM64 hosts)* Uncomment `platform: linux/amd64` under `web:`.
+3. Under **Environment variables**, add:
+   * `LAN_IP` = `<your-server-lan-ip>` (e.g., `192.168.1.50`)
+4. Click **Deploy the stack**.
 
-- **End-to-end encrypted sync.** Your devices encrypt every change with your sync key before it leaves them. The server only stores ciphertext.
-- **Self-hosted, no accounts.** One Docker Compose file runs the web app and the sync server behind automatic HTTPS. Devices pair by sharing a key, often by scanning a QR code.
-- **Android, web and command line**, all built on the same Rust core.
-- **Works offline.** Every device keeps its own copy of your tasks and syncs when it's back online.
-- **Everything a to-do app needs:** dates and times with reminders, repeats, subtasks, stars, deadlines, multiple lists, and light and dark themes.
+### Verify Deployment
 
-## Coming from Google Tasks?
+* **Web app:** `https://<LAN_IP>:8443` *(accept the self-signed certificate warning once)*
+* **Sync endpoint:** `http://<LAN_IP>:8086/sync` *(should return `TaskChampion sync server`)*
 
-Prio is a self-hosted alternative to Google Tasks, and its layout will feel familiar. Import your Google Takeout export (**Settings → Data** in the web app): lists, subtasks, stars and reminder times come along. Google's export doesn't include repeat rules, so the import lists your repeating tasks for you to set up again.
+---
 
-## Get started
+## 2. Pair the Android App
 
-### Self-host
+1. Download and install the latest APK on your phone:
+   * **[Download `prio-arm64-v8a.apk` (Latest Release)](https://github.com/sonichulabs/prio-local/releases/download/latest/prio-arm64-v8a.apk)**
+2. Open `https://<LAN_IP>:8443` in your desktop browser, create a new sync key, and copy the `prio1:` key (or display the QR code).
+3. In the Android app, tap **Join with existing key** and paste/scan the key.
+4. On the confirmation screen, edit **Sync server URL** from:
+   ```text
+   https://<LAN_IP>:8443/sync
+   ```
+   to:
+   ```text
+   http://<LAN_IP>:8086/sync
+   ```
+5. Tap **Join**.
 
-On a machine with Docker and a domain pointing at it:
+> **Locking down new clients:** Once all of your devices are paired, change `CREATE_CLIENTS=true` to `CREATE_CLIENTS=false` in `compose.yaml` and redeploy.
 
-```sh
-curl -fsSL -O https://raw.githubusercontent.com/ROODAY/prio/main/deploy/docker-compose.yml \
-           -O https://raw.githubusercontent.com/ROODAY/prio/main/deploy/Caddyfile
-echo "PRIO_DOMAIN=tasks.example.com" > .env
-docker compose up -d
+---
+
+## 3. Optional REST API Bridge (n8n / Scripts)
+
+TaskChampion sync servers only store encrypted blobs. If you want n8n or local scripts to read, add, or complete tasks, `compose.yaml` includes an optional `api` sidecar that runs Taskwarrior 3 behind a tiny Python HTTP server on port `8087`.
+
+> **Privacy note:** Enabling the `api` profile stores your encryption secret in the container's environment so the bridge can decrypt and sync tasks on your LAN. Keep port `8087` private to your local network.
+
+### Step 1: Decode your `prio1:` key
+
+Run this locally to extract your `client_id` and `encryption_secret`:
+
+```bash
+python3 -c 'import base64, sys; k = sys.argv[1].split(":", 1)[1]; print(base64.urlsafe_b64decode(k + "=" * (-len(k) % 4)).decode())' "prio1:YOUR_KEY_HERE"
 ```
 
-Then open `https://tasks.example.com` and choose **Create new key**. The [self-hosting guide](docs/self-hosting.md) covers adding devices, locking the server to your key, backups and upgrades.
+### Step 2: Enable the `api` profile
 
-### Android
+Add these variables to your `.env` file (or Portainer **Environment variables**):
 
-Download `prio-<version>-arm64-v8a.apk` from the [latest release](https://github.com/ROODAY/prio/releases/latest) and install it (other APKs in the release are for older phones). Choose **Join with existing key** and scan the QR code from the web app's **Settings → Show key**.
-
-### Command line
-
-Build it from source with a [Rust toolchain](https://rustup.rs) (the repository pins the version):
-
-```sh
-git clone https://github.com/ROODAY/prio && cd prio
-cargo install --locked --path crates/prio-cli
+```env
+LAN_IP=192.168.1.50
+PRIO_CLIENT_ID=<client_id_from_decoded_key>
+PRIO_ENCRYPTION_SECRET=<encryption_secret_from_decoded_key>
+PRIO_API_TOKEN=<generate-a-long-random-token>
 ```
 
-Join your key, reading it from stdin so it stays out of your shell history:
+* **Docker Compose:**
+  ```bash
+  docker compose --profile api up -d
+  ```
+* **Portainer:** Add `COMPOSE_PROFILES=api` to **Environment variables** and click **Update the stack**.
 
-```sh
-prio key-set -    # paste the key, then Ctrl-D
-prio sync
-prio show
+### Step 3: API Endpoints
+
+Authenticate every request with the header `Authorization: Bearer <PRIO_API_TOKEN>`.
+
+| Method | Endpoint | Description | Body |
+| :--- | :--- | :--- | :--- |
+| `GET` | `http://<LAN_IP>:8087/tasks` | Syncs and returns all pending tasks as JSON | — |
+| `POST` | `http://<LAN_IP>:8087/tasks` | Adds a task and syncs | `{"description": "Buy milk", "project": "home", "tags": ["errands"]}` |
+| `POST` | `http://<LAN_IP>:8087/tasks/<uuid>/done` | Marks a task complete and syncs | — |
+
+**Example (`curl`):**
+```bash
+curl -X POST [http://192.168.1.50:8087/tasks](http://192.168.1.50:8087/tasks) \
+  -H "Authorization: Bearer YOUR_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"description": "Check homelab backups", "project": "homelab", "tags": ["ops"]}'
 ```
 
-On a device that already has tasks, use `prio join -` instead: it asks before mixing two sets of tasks. `prio --help` lists every command.
+---
 
-## How it works
+## Credits & Upstream
 
-All of Prio's rules live in one Rust crate, `prio-core`, built on [TaskChampion](https://github.com/GothenburgBitFactory/taskchampion) (the storage and sync engine behind Taskwarrior). The Android app uses it through Flutter, the web app through WebAssembly, and the CLI natively. Devices sync through TaskChampion's [sync server](https://github.com/GothenburgBitFactory/taskchampion-sync-server), which only sees encrypted data.
-
-```
-Android --+                           +-- /sync/* --> taskchampion-sync-server
-browser --+-- HTTPS --> your domain --+
-CLI ------+                           +-- /*      --> prio-web (the web app)
-```
-
-## Contributing
-
-Contributions are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for the layout, how to build and test each app, and the release process.
-
-## License
-
-Prio is licensed under the [GNU Affero General Public License v3.0](LICENSE) (AGPL-3.0-only).<br>
-Contributions require agreeing to the [Contributor License Agreement](CLA.md).
+All core functionality belongs to [rooday/prio](https://github.com/rooday/prio) and [GothenburgBitFactory/taskchampion-sync-server](https://github.com/GothenburgBitFactory/taskchampion-sync-server). This fork keeps changes isolated to `compose.yaml`, the Android manifest/join screen, and the APK release workflow so upstream updates remain easy to pull in.
