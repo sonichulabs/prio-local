@@ -1,3 +1,5 @@
+<p align="center"><img src="assets/logo.jpeg" alt="Prio Local" width="160" style="border-radius: 24px;" /></p>
+
 # Prio Local
 
 A surgical, LAN-first fork of [rooday/prio](https://github.com/rooday/prio) designed to make self-hosting Prio + TaskChampion work out of the box on a private network—no public domain, external reverse proxy, or Let's Encrypt setup required.
