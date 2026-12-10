@@ -47,14 +47,7 @@ Requires **Docker Compose v2.23.1+** (for inline `configs:`).
    * **[Download `prio-arm64-v8a.apk` (Latest Release)](https://github.com/sonichulabs/prio-local/releases/download/latest/prio-arm64-v8a.apk)**
 2. Open `https://<LAN_IP>:8443` in your desktop browser, create a new sync key, and copy the `prio1:` key (or display the QR code).
 3. In the Android app, tap **Join with existing key** and paste/scan the key.
-4. On the confirmation screen, edit **Sync server URL** from:
-   ```text
-   https://<LAN_IP>:8443/sync
-   ```
-   to:
-   ```text
-   http://<LAN_IP>:8086/sync
-   ```
+4. On the confirmation screen, the app automatically switches `https://<LAN_IP>:8443/sync` to `http://<LAN_IP>:8086/sync` for LAN sync. *(If you changed the ports in `compose.yaml`, you can edit the **Sync server URL** field here.)*
 5. Tap **Join**.
 
 > **Locking down new clients:** Once all of your devices are paired, change `CREATE_CLIENTS=true` to `CREATE_CLIENTS=false` in `compose.yaml` and redeploy.

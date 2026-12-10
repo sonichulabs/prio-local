@@ -85,7 +85,17 @@ class _JoinFlowState extends State<JoinFlow> {
     final scope = PrioScope.of(context);
     try {
       final checked = checkPastedKey(scope.engine, raw);
-      _urlText.text = checked.url;
+      final uri = Uri.tryParse(checked.url);
+      if (uri != null && uri.scheme == 'https' && uri.port == 8443) {
+        _urlText.text = uri.replace(scheme: 'http', port: 8086).toString();
+      } else {
+        final uri = Uri.tryParse(checked.url);
+      if (uri != null && uri.scheme == 'https' && uri.port == 8443) {
+        _urlText.text = uri.replace(scheme: 'http', port: 8086).toString();
+      } else {
+        _urlText.text = checked.url;
+      }
+      }
       setState(() {
         _key = checked;
         _step = _Step.confirmServer;
