@@ -1,0 +1,16 @@
+FROM rust:1-bookworm AS builder
+WORKDIR /src
+COPY Cargo.toml Cargo.lock ./
+COPY crates ./crates
+COPY apps/mobile/rust ./apps/mobile/rust
+RUN cargo build --release -p prio-cli \
+    && (cp target/release/prio /usr/local/bin/prio 2>/dev/null || cp target/release/prio-cli /usr/local/bin/prio)
+
+FROM debian:bookworm-slim
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends python3 ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=builder /usr/local/bin/prio /usr/local/bin/prio
+ENV PRIO_DATA=/data
+WORKDIR /app
+CMD ["python3", "/app/bridge.py"]

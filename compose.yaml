@@ -5,7 +5,7 @@
 #   LAN_IP=192.168.1.50 docker compose up -d
 #
 # Optional n8n / REST API bridge:
-#   Add PRIO_CLIENT_ID, PRIO_ENCRYPTION_SECRET, and PRIO_API_TOKEN to .env
+#   Add PRIO_SYNC_KEY and PRIO_API_TOKEN to .env
 #   (or Portainer Environment variables) and run:
 #   docker compose --profile api up -d
 
@@ -45,26 +45,28 @@ services:
 
   # Optional REST-to-Taskwarrior bridge for n8n or custom scripts
   # Enable with: docker compose --profile api up -d (or COMPOSE_PROFILES=api in Portainer)
+
   api:
-    image: debian:testing-slim:3.21
+    build:
+      context: .
+      dockerfile: Dockerfile.api
     profiles: ["api"]
     restart: unless-stopped
     ports:
       - "8087:8081"
     environment:
       - SYNC_URL=http://sync:8080
-      - CLIENT_ID=${PRIO_CLIENT_ID:-}
-      - ENCRYPTION_SECRET=${PRIO_ENCRYPTION_SECRET:-}
+      - PRIO_SYNC_KEY=${PRIO_SYNC_KEY:-}
       - API_TOKEN=${PRIO_API_TOKEN:-change-me-to-a-long-random-token}
     configs:
       - source: api_bridge
         target: /app/bridge.py
     volumes:
-      - api_taskdata:/root/.task
-    command: >
-      sh -c "apt-get update && apt-get install -y --no-install-recommends taskwarrior python3 && python3 /app/bridge.py"
+      - api_taskdata:/data
     depends_on:
       - sync
+
+
 
 configs:
   caddyfile:
@@ -94,27 +96,48 @@ configs:
           }
       }
 
+
+
   api_bridge:
     content: |
-      import json, os, subprocess, threading
+      import base64, json, os, subprocess, threading
       from http.server import BaseHTTPRequestHandler, HTTPServer
 
       TOKEN = os.environ["API_TOKEN"]
+      SYNC_URL = os.environ.get("SYNC_URL", "http://sync:8080")
       LOCK = threading.Lock()
 
-      taskrc = (
-          "confirmation=off\n"
-          f"sync.server.url={os.environ['SYNC_URL']}\n"
-          f"sync.server.client_id={os.environ['CLIENT_ID']}\n"
-          f"sync.encryption_secret={os.environ['ENCRYPTION_SECRET']}\n"
-      )
-      with open("/root/.taskrc", "w") as f:
-          f.write(taskrc)
+      def rewrite_key_url(raw_key, new_url):
+          raw_key = raw_key.strip()
+          if not raw_key.startswith("prio1:"):
+              raise ValueError("PRIO_SYNC_KEY must start with prio1:")
+          body = raw_key.split(":", 1)[1]
+          data = json.loads(base64.urlsafe_b64decode(body + "=" * (-len(body) % 4)))
+          data["u"] = new_url
+          encoded = base64.urlsafe_b64encode(
+              json.dumps(data, separators=(",", ":")).encode()
+          ).decode().rstrip("=")
+          return f"prio1:{encoded}"
 
-      def run_task(args):
+      INTERNAL_KEY = rewrite_key_url(os.environ["PRIO_SYNC_KEY"], SYNC_URL)
+
+      def run_prio(args, stdin_text=None):
+          env = os.environ.copy()
+          env["PRIO_SYNC_KEY"] = INTERNAL_KEY
           return subprocess.run(
-              ["task", *args], capture_output=True, text=True, check=False
+              ["prio", *args],
+              input=stdin_text,
+              capture_output=True,
+              text=True,
+              env=env,
+              check=False,
           )
+
+      def sync_vault():
+          res = run_prio(["sync"])
+          if res.returncode != 0 and "different account" in res.stderr:
+              res = run_prio(["join", "-", "--keep-server"], stdin_text=INTERNAL_KEY)
+          return res
 
       class Handler(BaseHTTPRequestHandler):
           def _auth(self):
@@ -135,8 +158,8 @@ configs:
                   return
               if self.path == "/tasks":
                   with LOCK:
-                      run_task(["sync"])
-                      res = run_task(["status:pending", "export"])
+                      sync_vault()
+                      res = run_prio(["export"])
                   self._send(200, res.stdout.encode() or b"[]")
               else:
                   self._send(404, {"error": "not found"})
@@ -148,31 +171,56 @@ configs:
               data = json.loads(self.rfile.read(length) or b"{}")
 
               if self.path == "/tasks":
-                  desc = data.get("description", "").strip()
-                  if not desc:
+                  title = (data.get("description") or data.get("title") or "").strip()
+                  if not title:
                       return self._send(400, {"error": "description required"})
-                  cmd = ["add", desc]
-                  if data.get("project"):
-                      cmd.append(f"project:{data['project']}")
-                  if data.get("due"):
-                      cmd.append(f"due:{data['due']}")
-                  for tag in data.get("tags", []):
-                      cmd.append(f"+{tag}")
+
+                  cmd = ["--json", "add", title]
+                  project = (data.get("project") or data.get("list") or "").strip()
+                  details = (data.get("details") or "").strip()
+                  tags = data.get("tags") or []
+                  if tags:
+                      tag_str = " ".join(f"#{t.lstrip('#')}" for t in tags)
+                      details = f"{details}\n{tag_str}".strip()
+                  if details:
+                      cmd.extend(["--details", details])
+
+                  due = (data.get("due") or data.get("deadline") or "").strip()
+                  if due:
+                      # prio --deadline expects YYYY-MM-DD
+                      cmd.extend(["--deadline", due[:10]])
+
                   with LOCK:
-                      res = run_task(cmd)
-                      run_task(["sync"])
-                  self._send(201, {"ok": res.returncode == 0, "output": res.stdout.strip()})
+                      sync_vault()
+                      if project and project.lower() != "my tasks":
+                          run_prio(["list-create", project])
+                          cmd.extend(["--list", project])
+                      res = run_prio(cmd)
+                      sync_vault()
+
+                  ok = res.returncode == 0
+                  self._send(201 if ok else 500, {
+                      "ok": ok,
+                      "output": (res.stdout or res.stderr).strip(),
+                  })
               elif self.path.startswith("/tasks/") and self.path.endswith("/done"):
-                  uuid = self.path.split("/")[2]
+                  task_id = self.path.split("/")[2]
                   with LOCK:
-                      res = run_task([uuid, "done"])
-                      run_task(["sync"])
-                  self._send(200, {"ok": res.returncode == 0, "output": res.stdout.strip()})
+                      sync_vault()
+                      res = run_prio(["--json", "done", task_id])
+                      sync_vault()
+                  ok = res.returncode == 0
+                  self._send(200 if ok else 500, {
+                      "ok": ok,
+                      "output": (res.stdout or res.stderr).strip(),
+                  })
               else:
                   self._send(404, {"error": "not found"})
 
       if __name__ == "__main__":
+          sync_vault()
           HTTPServer(("0.0.0.0", 8081), Handler).serve_forever()
+
 
 volumes:
   caddy_data:
