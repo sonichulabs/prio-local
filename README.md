@@ -7,7 +7,7 @@ A surgical, LAN-first fork of [rooday/prio](https://github.com/rooday/prio) desi
 ## What's Different from Upstream
 
 * **Single-file `compose.yaml`:** Embeds Caddy directly inside `compose.yaml` (no external `Caddyfile`). Serves `prio-web` over self-signed HTTPS on port `8443` (required by browser `navigator.locks`) and TaskChampion sync over plain HTTP on port `8086` for LAN mobile clients.
-* **LAN-friendly Android APK:** Allows cleartext HTTP on LAN and makes the **Sync server URL** editable right on the Join confirmation screen—no manual Base64 key editing required.
+* **LAN-friendly Android APK:** Allows cleartext HTTP on LAN and makes the **Sync server URL** editable right on the Join confirmation screen, no manual Base64 key editing required.
 * **Rolling APK Releases:** GitHub Actions automatically publishes the latest `arm64-v8a` APK to a permanent release link.
 * **Optional REST API Bridge:** Includes an opt-in Taskwarrior 3 + Python sidecar (`--profile api`) inside the same `compose.yaml` for [n8n](https://n8n.io/) and custom automations.
 
