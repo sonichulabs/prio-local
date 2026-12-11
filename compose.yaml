@@ -46,7 +46,7 @@ services:
   # Optional REST-to-Taskwarrior bridge for n8n or custom scripts
   # Enable with: docker compose --profile api up -d (or COMPOSE_PROFILES=api in Portainer)
   api:
-    image: alpine:3.21
+    image: debian:testing-slim:3.21
     profiles: ["api"]
     restart: unless-stopped
     ports:
@@ -62,7 +62,7 @@ services:
     volumes:
       - api_taskdata:/root/.task
     command: >
-      sh -c "apk add --no-cache python3 task && python3 /app/bridge.py"
+      sh -c "apt-get update && apt-get install -y --no-install-recommends taskwarrior python3 && python3 /app/bridge.py"
     depends_on:
       - sync
 

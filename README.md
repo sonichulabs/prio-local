@@ -60,18 +60,29 @@ TaskChampion sync servers only store encrypted blobs. If you want n8n or local s
 
 > **Privacy note:** Enabling the `api` profile stores your encryption secret in the container's environment so the bridge can decrypt and sync tasks on your LAN. Keep port `8087` private to your local network.
 
-### Step 1: Decode your `prio1:` key
 
-Run this locally to extract your `client_id` and `encryption_secret`:
+### Step 1: Generate a Taskwarrior-compatible `prio1:` key
+
+Prio generates 32 random binary bytes for its encryption secret, whereas Taskwarrior 3.x reads `sync.encryption_secret` as a literal UTF-8 string. To sync both Prio clients and the REST API bridge (`taskwarrior 3.5+`) to the same vault, generate a key backed by a 32-character ASCII hex secret:
 
 ```bash
-python3 -c 'import base64, sys; k = sys.argv[1].split(":", 1)[1]; print(base64.urlsafe_b64decode(k + "=" * (-len(k) % 4)).decode())' "prio1:YOUR_KEY_HERE"
+python3 -c '
+import base64, json, secrets, uuid
+c = str(uuid.uuid4())
+raw = secrets.token_hex(16)  # 32 ASCII bytes
+s = base64.urlsafe_b64encode(raw.encode()).decode().rstrip("=")
+u = "https://<LAN_IP>:8443/sync"
+key = "prio1:" + base64.urlsafe_b64encode(json.dumps({"u": u, "c": c, "s": s}, separators=(",", ":")).encode()).decode().rstrip("=")
+print("PRIO_CLIENT_ID=" + c)
+print("PRIO_ENCRYPTION_SECRET=" + raw)
+print("PRIO_KEY=" + key)
+'
 ```
 
-This prints a small JSON object with three short keys:
-* `"u"` — your sync server URL
-* `"c"` — your **`PRIO_CLIENT_ID`**
-* `"s"` — your **`PRIO_ENCRYPTION_SECRET`**
+Save all three values in your password manager:
+* Set `PRIO_CLIENT_ID` and `PRIO_ENCRYPTION_SECRET` in `.env` (or Portainer).
+* Join both the web app and Android app using `PRIO_KEY`.
+
 
 ### Step 2: Enable the `api` profile
 
